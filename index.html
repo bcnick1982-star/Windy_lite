@@ -1,0 +1,1218 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#0b1220" />
+  <title>Windy Lite — 即時風速・降雨預報 (14天真實氣象資料)</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+      background-color: #0b1220;
+      color: #e2e8f0;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .leaflet-container { background: #0f172a; font-family: inherit; }
+    #windCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 450;
+    }
+  </style>
+</head>
+<body class="min-h-screen pb-10">
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed top-4 left-1/2 -translate-x-1/2 z-[1000] hidden px-4 py-2 rounded-full bg-slate-800/95 border border-slate-600 text-xs font-medium text-slate-100 shadow-lg backdrop-blur"></div>
+
+  <!-- Top Header & Search -->
+  <header class="sticky top-0 z-[500] bg-[#0b1220]/95 backdrop-blur border-b border-slate-800">
+    <div class="max-w-3xl mx-auto px-3 py-2.5 flex flex-col gap-2">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-sky-500 to-teal-400 flex items-center justify-center shrink-0 shadow">
+            <i data-lucide="wind" class="w-4 h-4 text-slate-950"></i>
+          </div>
+          <div class="min-w-0">
+            <h1 class="text-sm font-bold tracking-tight text-white truncate flex items-center gap-1.5">
+              <span>Windy Lite</span>
+              <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">即時真實數據</span>
+            </h1>
+            <p id="headerLocation" class="text-xs text-slate-400 truncate">北投區, 台北市 (25.13°N, 121.50°E)</p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button id="gpsBtn" type="button" title="使用手機 GPS 定位" class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 text-xs font-medium text-sky-300 transition">
+            <i data-lucide="locate-fixed" class="w-3.5 h-3.5"></i>
+            <span>定位</span>
+          </button>
+          <button id="refreshBtn" type="button" title="重新載入最新氣象資料" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-700 text-slate-300 transition">
+            <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- Search + Quick Presets -->
+      <div class="relative">
+        <div class="flex items-center gap-2">
+          <div class="relative flex-1">
+            <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+            <input id="searchInput" type="text" placeholder="搜尋台灣鄉鎮或全球城市（如：淡水、陽明山、東京）" class="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500" />
+          </div>
+          <select id="modelSelect" aria-label="氣象預報模式" class="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-sky-500">
+            <option value="best_match">最佳整合 (14天)</option>
+            <option value="ecmwf_ifs025">ECMWF 歐洲</option>
+            <option value="gfs_seamless">NOAA GFS 美國</option>
+            <option value="jma_seamless">JMA 日本 (11天)</option>
+            <option value="icon_seamless">DWD ICON 德國</option>
+          </select>
+        </div>
+        <div id="searchResults" class="hidden absolute left-0 right-0 mt-1 bg-slate-900 border border-slate-700 rounded-lg shadow-xl max-h-56 overflow-y-auto z-[600] divide-y divide-slate-800"></div>
+      </div>
+
+      <!-- Preset Cities + Wind Unit -->
+      <div class="flex items-center justify-between gap-2">
+        <div id="presetChips" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+          <button type="button" data-lat="25.132" data-lon="121.501" data-name="北投區, 台北市" class="preset-chip shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium bg-sky-500/20 text-sky-300 border border-sky-500/40">北投</button>
+          <button type="button" data-lat="25.175" data-lon="121.545" data-name="陽明山, 台北市" class="preset-chip shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700">陽明山</button>
+          <button type="button" data-lat="25.169" data-lon="121.443" data-name="淡水區, 新北市" class="preset-chip shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700">淡水</button>
+          <button type="button" data-lat="24.147" data-lon="120.674" data-name="台中市" class="preset-chip shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700">台中</button>
+          <button type="button" data-lat="22.627" data-lon="120.301" data-name="高雄市" class="preset-chip shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700">高雄</button>
+          <button type="button" data-lat="23.987" data-lon="121.601" data-name="花蓮市" class="preset-chip shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700">花蓮</button>
+        </div>
+
+        <div class="flex items-center bg-slate-900 rounded-lg border border-slate-700 p-0.5 shrink-0" role="group" aria-label="風速單位">
+          <button type="button" data-unit="kmh" class="unit-btn px-2 py-0.5 rounded text-[11px] font-semibold bg-sky-500 text-slate-950">km/h</button>
+          <button type="button" data-unit="ms" class="unit-btn px-2 py-0.5 rounded text-[11px] font-semibold text-slate-400">m/s</button>
+          <button type="button" data-unit="kn" class="unit-btn px-2 py-0.5 rounded text-[11px] font-semibold text-slate-400">kt</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-3xl mx-auto px-3 pt-3 flex flex-col gap-3">
+
+    <!-- Error Banner -->
+    <div id="errorBanner" class="hidden rounded-xl bg-rose-950/70 border border-rose-500/40 p-3 text-xs text-rose-200 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <i data-lucide="alert-triangle" class="w-4 h-4 text-rose-400 shrink-0"></i>
+        <span id="errorText">無法取得氣象資料，請檢查網路連線後重試。</span>
+      </div>
+      <button id="retryBtn" type="button" class="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-medium shrink-0">重試</button>
+    </div>
+
+    <!-- Current Real-Time Summary Cards -->
+    <section aria-label="即時氣象數據" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+      <!-- Wind Card -->
+      <div class="rounded-xl bg-slate-900/90 border border-slate-800 p-3 flex flex-col justify-between">
+        <div class="flex items-center justify-between text-xs text-slate-400">
+          <span class="flex items-center gap-1"><i data-lucide="wind" class="w-3.5 h-3.5 text-sky-400"></i>即時風速</span>
+          <span id="beaufortBadge" class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">-- 級</span>
+        </div>
+        <div class="mt-1.5 flex items-baseline gap-1.5">
+          <span id="curWind" class="text-2xl font-bold text-white">--</span>
+          <span class="wind-unit-label text-xs text-slate-400">km/h</span>
+        </div>
+        <div class="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+          <span id="curGust">陣風 --</span>
+          <span id="curWindDir" class="flex items-center gap-1 text-sky-300 font-medium">--</span>
+        </div>
+      </div>
+
+      <!-- Rain Intensity & Probability Card -->
+      <div class="rounded-xl bg-slate-900/90 border border-slate-800 p-3 flex flex-col justify-between">
+        <div class="flex items-center justify-between text-xs text-slate-400">
+          <span class="flex items-center gap-1"><i data-lucide="cloud-rain" class="w-3.5 h-3.5 text-cyan-400"></i>降雨強度</span>
+          <span id="curRainLevel" class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">--</span>
+        </div>
+        <div class="mt-1.5 flex items-baseline gap-1.5">
+          <span id="curPrecip" class="text-2xl font-bold text-white">--</span>
+          <span class="text-xs text-slate-400">mm/h</span>
+        </div>
+        <div class="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+          <span>降雨機率</span>
+          <span id="curPop" class="text-cyan-300 font-semibold">-- %</span>
+        </div>
+      </div>
+
+      <!-- Temperature & Weather Card -->
+      <div class="rounded-xl bg-slate-900/90 border border-slate-800 p-3 flex flex-col justify-between">
+        <div class="flex items-center justify-between text-xs text-slate-400">
+          <span class="flex items-center gap-1"><i data-lucide="thermometer" class="w-3.5 h-3.5 text-amber-400"></i>氣溫體感</span>
+          <span id="curWeatherIcon" class="text-base leading-none">--</span>
+        </div>
+        <div class="mt-1.5 flex items-baseline gap-1">
+          <span id="curTemp" class="text-2xl font-bold text-white">--</span>
+          <span class="text-xs text-slate-400">°C</span>
+        </div>
+        <div class="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+          <span id="curWeatherText" class="truncate">--</span>
+          <span id="curHumidity">濕度 --%</span>
+        </div>
+      </div>
+
+      <!-- Selected Hour / Data Source Card -->
+      <div class="rounded-xl bg-slate-900/90 border border-slate-800 p-3 flex flex-col justify-between">
+        <div class="flex items-center justify-between text-xs text-slate-400">
+          <span class="flex items-center gap-1"><i data-lucide="clock" class="w-3.5 h-3.5 text-emerald-400"></i>預報時間點</span>
+        </div>
+        <div class="mt-1.5">
+          <div id="selectedHourLabel" class="text-sm font-bold text-emerald-300 truncate">載入中...</div>
+          <div id="selectedHourStats" class="text-[11px] text-slate-300 mt-0.5 truncate">--</div>
+        </div>
+        <div id="dataTimestamp" class="mt-1 text-[10px] text-slate-500 truncate">Open-Meteo 實測模式</div>
+      </div>
+    </section>
+
+    <!-- Windy-Style Interactive Map -->
+    <section class="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
+      <div class="px-3 py-2 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5">
+          <button id="layerWindBtn" type="button" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-sky-500 text-slate-950 flex items-center gap-1">
+            <i data-lucide="wind" class="w-3.5 h-3.5"></i>
+            <span>風場粒子</span>
+          </button>
+          <button id="layerRadarBtn" type="button" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 flex items-center gap-1">
+            <i data-lucide="radar" class="w-3.5 h-3.5"></i>
+            <span>即時雷達</span>
+          </button>
+        </div>
+
+        <div id="radarControls" class="hidden items-center gap-2">
+          <button id="radarPlayBtn" type="button" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-cyan-300 flex items-center gap-1">
+            <i data-lucide="play" class="w-3 h-3"></i>
+            <span>播放</span>
+          </button>
+          <span id="radarTimeLabel" class="text-[11px] text-slate-400 font-mono">--:--</span>
+        </div>
+
+        <div id="windLegend" class="flex items-center gap-1.5 text-[10px] text-slate-400">
+          <span>風速色階:</span>
+          <span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300">微風</span>
+          <span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">和風</span>
+          <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">強風</span>
+          <span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300">烈風</span>
+        </div>
+      </div>
+
+      <div class="relative w-full" style="height: 300px;">
+        <div id="map" class="w-full h-full"></div>
+        <canvas id="windCanvas"></canvas>
+        <div class="absolute bottom-2 left-2 z-[460] px-2 py-1 rounded bg-slate-950/80 border border-slate-700/80 text-[10px] text-slate-300 pointer-events-none">
+          點擊地圖任意位置即可切換預報座標
+        </div>
+      </div>
+    </section>
+
+    <!-- 14-Day Forecast Strip -->
+    <section class="rounded-xl bg-slate-900 border border-slate-800 p-3">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+          <i data-lucide="calendar-days" class="w-3.5 h-3.5 text-sky-400"></i>
+          <span>未來 14 天逐日預報</span>
+        </h2>
+        <span id="forecastDaysBadge" class="text-[11px] text-slate-400">點擊日期查看逐時詳情</span>
+      </div>
+      <div id="dailyStrip" class="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+        <!-- Populated by JS -->
+      </div>
+    </section>
+
+    <!-- Windy-Style Meteogram Charts -->
+    <section class="rounded-xl bg-slate-900 border border-slate-800 p-3 flex flex-col gap-3">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+          <i data-lucide="activity" class="w-3.5 h-3.5 text-cyan-400"></i>
+          <span id="chartTitle">逐時風速與降雨趨勢</span>
+        </h2>
+        <div class="flex items-center bg-slate-950 rounded-lg border border-slate-800 p-0.5">
+          <button id="modeDayBtn" type="button" class="px-2.5 py-1 rounded text-[11px] font-semibold bg-sky-500 text-slate-950">單日逐時</button>
+          <button id="mode14dBtn" type="button" class="px-2.5 py-1 rounded text-[11px] font-semibold text-slate-400">14天總覽</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="text-[11px] text-slate-400 mb-1 flex items-center justify-between">
+          <span>風速與最大陣風 (<span class="wind-unit-label">km/h</span>)</span>
+          <span class="text-sky-400">實線：平均風速 / 虛線：陣風</span>
+        </div>
+        <div class="relative h-44">
+          <canvas id="windChart"></canvas>
+        </div>
+      </div>
+
+      <div class="border-t border-slate-800 pt-3">
+        <div class="text-[11px] text-slate-400 mb-1 flex items-center justify-between">
+          <span>降雨強度 (mm) 與降雨機率 (%)</span>
+          <span class="text-cyan-400">長條：降雨量 / 折線：降雨機率</span>
+        </div>
+        <div class="relative h-44">
+          <canvas id="rainChart"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Hourly Windy-Style Table -->
+    <section class="rounded-xl bg-slate-900 border border-slate-800 p-3">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+          <i data-lucide="list" class="w-3.5 h-3.5 text-emerald-400"></i>
+          <span id="hourlyTableTitle">逐時風速・風向・降雨明細</span>
+        </h2>
+        <span class="text-[11px] text-slate-400">點擊時段可同步地圖風場</span>
+      </div>
+      <div id="hourlyStrip" class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+        <!-- Populated by JS -->
+      </div>
+    </section>
+
+    <!-- Attribution & Mobile Install Tip -->
+    <footer class="text-[11px] text-slate-500 text-center px-2 pt-1 flex flex-col gap-1">
+      <p>氣象預報資料來源：<a href="https://open-meteo.com/" target="_blank" rel="noopener" class="text-sky-400 underline">Open-Meteo</a>（ECMWF / NOAA GFS / JMA / DWD 真實數值模式，CC BY 4.0）；雷達圖層：<a href="https://www.rainviewer.com/" target="_blank" rel="noopener" class="text-sky-400 underline">RainViewer</a>；底圖：Esri ArcGIS。</p>
+      <p>手機使用提示：於 Safari 或 Chrome 選單點選「加入主畫面」，即可像 App 一樣全螢幕開啟。</p>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const state = {
+        lat: 25.132,
+        lon: 121.501,
+        locationName: '北投區, 台北市',
+        model: 'best_match',
+        windUnit: 'kmh',
+        activeLayer: 'wind',
+        chartMode: 'day',
+        selectedDayIndex: 0,
+        selectedHourIndex: 0,
+        weatherData: null,
+        gridWinds: [],
+        radarFrames: [],
+        radarHost: 'https://tilecache.rainviewer.com',
+        radarFrameIndex: 0,
+        radarPlaying: false,
+        radarTimer: null,
+        radarTileLayer: null,
+        animFrameId: null,
+        particles: [],
+        windChart: null,
+        rainChart: null,
+        map: null,
+        marker: null,
+        searchTimer: null
+      };
+
+      // Load saved preferences safely
+      try {
+        const savedUnit = localStorage.getItem('windy_lite_unit');
+        if (savedUnit && ['kmh', 'ms', 'kn'].includes(savedUnit)) state.windUnit = savedUnit;
+        const savedModel = localStorage.getItem('windy_lite_model');
+        if (savedModel) state.model = savedModel;
+      } catch (e) {}
+
+      // DOM helpers
+      const $ = (id) => document.getElementById(id);
+
+      function showToast(msg) {
+        const t = $('toast');
+        t.textContent = msg;
+        t.classList.remove('hidden');
+        clearTimeout(t._timer);
+        t._timer = setTimeout(() => t.classList.add('hidden'), 2800);
+      }
+
+      // Unit conversion (Open-Meteo returns km/h by default when wind_speed_unit=kmh)
+      function convertWind(kmh) {
+        if (kmh == null || isNaN(kmh)) return null;
+        if (state.windUnit === 'ms') return kmh / 3.6;
+        if (state.windUnit === 'kn') return kmh / 1.852;
+        return kmh;
+      }
+
+      function formatWind(kmh) {
+        const v = convertWind(kmh);
+        if (v == null) return '--';
+        return state.windUnit === 'ms' ? v.toFixed(1) : Math.round(v).toString();
+      }
+
+      function unitLabel() {
+        if (state.windUnit === 'ms') return 'm/s';
+        if (state.windUnit === 'kn') return 'kt';
+        return 'km/h';
+      }
+
+      function getBeaufort(kmh) {
+        if (kmh == null) return { level: '--', label: '--', color: '#38bdf8' };
+        const thresholds = [1, 6, 12, 20, 29, 39, 50, 62, 75, 89, 103, 118];
+        let level = 0;
+        for (let i = 0; i < thresholds.length; i++) {
+          if (kmh >= thresholds[i]) level = i + 1;
+        }
+        let color = '#38bdf8';
+        if (level >= 7) color = '#f43f5e';
+        else if (level >= 5) color = '#f59e0b';
+        else if (level >= 3) color = '#34d399';
+        return { level, color };
+      }
+
+      function getCompassDir(deg) {
+        if (deg == null || isNaN(deg)) return '--';
+        const dirs = ['北', '東北', '東', '東南', '南', '西南', '西', '西北'];
+        return dirs[Math.round(((deg % 360) / 45)) % 8];
+      }
+
+      function getRainIntensityLabel(mm) {
+        if (mm == null) return { text: '--', cls: 'bg-slate-800 text-slate-300' };
+        if (mm === 0) return { text: '無雨', cls: 'bg-slate-800 text-slate-400' };
+        if (mm < 2.5) return { text: '小雨', cls: 'bg-sky-500/20 text-sky-300' };
+        if (mm < 10) return { text: '中雨', cls: 'bg-cyan-500/20 text-cyan-300' };
+        if (mm < 30) return { text: '大雨', cls: 'bg-amber-500/20 text-amber-300' };
+        return { text: '豪雨', cls: 'bg-rose-500/20 text-rose-300' };
+      }
+
+      function getWeatherMeta(code) {
+        if (code == null) return { icon: '🌡️', text: '未知' };
+        if (code === 0) return { icon: '☀️', text: '晴朗' };
+        if (code === 1) return { icon: '🌤️', text: '大致晴朗' };
+        if (code === 2) return { icon: '⛅', text: '多雲時晴' };
+        if (code === 3) return { icon: '☁️', text: '陰天' };
+        if (code === 45 || code === 48) return { icon: '🌫️', text: '有霧' };
+        if (code >= 51 && code <= 55) return { icon: '🌦️', text: '毛毛雨' };
+        if (code >= 61 && code <= 65) return { icon: '🌧️', text: '降雨' };
+        if (code >= 80 && code <= 82) return { icon: '🌦️', text: '陣雨' };
+        if (code >= 95) return { icon: '⛈️', text: '雷雨' };
+        if (code >= 71 && code <= 77) return { icon: '❄️', text: '降雪' };
+        return { icon: '⛅', text: '多雲' };
+      }
+
+      function windArrowSvg(deg, size = 14) {
+        if (deg == null) return '';
+        // Wind direction is meteorological (where wind blows FROM), arrow points WHERE it blows TO (deg + 180)
+        const rot = (deg + 180) % 360;
+        return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" style="transform: rotate(${rot}deg); display:inline-block;" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>`;
+      }
+
+      // Initialize Map
+      function initMap() {
+        state.map = L.map('map', {
+          center: [state.lat, state.lon],
+          zoom: 9,
+          zoomControl: true,
+          attributionControl: false
+        });
+
+        L.tileLayer('https://services.arcgisonline.com/arcgis/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+          maxZoom: 16
+        }).addTo(state.map);
+
+        L.tileLayer('https://services.arcgisonline.com/arcgis/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+          maxZoom: 16,
+          opacity: 0.75
+        }).addTo(state.map);
+
+        state.marker = L.circleMarker([state.lat, state.lon], {
+          radius: 7,
+          fillColor: '#38bdf8',
+          color: '#ffffff',
+          weight: 2,
+          opacity: 1,
+          fillOpacity: 0.9
+        }).addTo(state.map);
+
+        state.map.on('click', (e) => {
+          const lat = Number(e.latlng.lat.toFixed(3));
+          const lon = Number(e.latlng.lng.toFixed(3));
+          setLocation(lat, lon, `地圖座標 (${lat.toFixed(2)}°N, ${lon.toFixed(2)}°E)`);
+        });
+
+        state.map.on('moveend zoomend', () => {
+          resizeWindCanvas();
+        });
+
+        resizeWindCanvas();
+        startWindAnimation();
+      }
+
+      function resizeWindCanvas() {
+        const canvas = $('windCanvas');
+        const parent = canvas.parentElement;
+        if (!parent) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = parent.clientWidth * dpr;
+        canvas.height = parent.clientHeight * dpr;
+        const ctx = canvas.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        initParticles();
+      }
+
+      function initParticles() {
+        const canvas = $('windCanvas');
+        const w = canvas.parentElement.clientWidth || 320;
+        const h = canvas.parentElement.clientHeight || 300;
+        const count = Math.min(180, Math.max(80, Math.floor((w * h) / 700)));
+        state.particles = [];
+        for (let i = 0; i < count; i++) {
+          state.particles.push({
+            x: Math.random() * w,
+            y: Math.random() * h,
+            age: Math.floor(Math.random() * 60),
+            maxAge: 45 + Math.floor(Math.random() * 45)
+          });
+        }
+      }
+
+      // Bilinear-style inverse-distance interpolation from 3x3 real Open-Meteo grid points
+      function getWindVectorAtScreenPoint(px, py) {
+        if (!state.map || !state.weatherData) return { speed: 10, dir: 45 };
+        const hIdx = state.selectedHourIndex || 0;
+        if (state.gridWinds.length > 0) {
+          const latlng = state.map.containerPointToLatLng([px, py]);
+          let sumU = 0, sumV = 0, sumW = 0;
+          for (const pt of state.gridWinds) {
+            const s = pt.speed?.[hIdx];
+            const d = pt.dir?.[hIdx];
+            if (s == null || d == null) continue;
+            const dLat = latlng.lat - pt.lat;
+            const dLon = latlng.lng - pt.lon;
+            const dist2 = dLat * dLat + dLon * dLon + 0.0005;
+            const w = 1 / dist2;
+            const rad = ((d + 180) % 360) * Math.PI / 180;
+            sumU += Math.sin(rad) * s * w;
+            sumV += -Math.cos(rad) * s * w;
+            sumW += w;
+          }
+          if (sumW > 0) {
+            const u = sumU / sumW;
+            const v = sumV / sumW;
+            return { u, v, speed: Math.hypot(u, v) };
+          }
+        }
+        const hourly = state.weatherData.hourly;
+        const s = hourly.wind_speed_10m?.[hIdx] ?? state.weatherData.current?.wind_speed_10m ?? 0;
+        const d = hourly.wind_direction_10m?.[hIdx] ?? state.weatherData.current?.wind_direction_10m ?? 0;
+        const rad = ((d + 180) % 360) * Math.PI / 180;
+        return { u: Math.sin(rad) * s, v: -Math.cos(rad) * s, speed: s };
+      }
+
+      function startWindAnimation() {
+        if (state.animFrameId) cancelAnimationFrame(state.animFrameId);
+        const canvas = $('windCanvas');
+        const ctx = canvas.getContext('2d');
+
+        function step() {
+          const w = canvas.parentElement.clientWidth || 320;
+          const h = canvas.parentElement.clientHeight || 300;
+
+          if (state.activeLayer !== 'wind') {
+            ctx.clearRect(0, 0, w, h);
+            state.animFrameId = requestAnimationFrame(step);
+            return;
+          }
+
+          // Fade trails cleanly
+          ctx.globalCompositeOperation = 'destination-out';
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.12)';
+          ctx.fillRect(0, 0, w, h);
+          ctx.globalCompositeOperation = 'source-over';
+
+          for (const p of state.particles) {
+            const vec = getWindVectorAtScreenPoint(p.x, p.y);
+            const speedNorm = Math.max(0.4, Math.min(vec.speed / 12, 3.8));
+            const dx = (vec.u / (vec.speed || 1)) * speedNorm * 1.3;
+            const dy = (vec.v / (vec.speed || 1)) * speedNorm * 1.3;
+
+            const nx = p.x + dx;
+            const ny = p.y + dy;
+
+            const b = getBeaufort(vec.speed);
+            ctx.strokeStyle = b.color;
+            ctx.lineWidth = vec.speed >= 30 ? 1.8 : 1.3;
+            ctx.beginPath();
+            ctx.moveTo(p.x, p.y);
+            ctx.lineTo(nx, ny);
+            ctx.stroke();
+
+            p.x = nx;
+            p.y = ny;
+            p.age++;
+
+            if (p.age > p.maxAge || p.x < 0 || p.x > w || p.y < 0 || p.y > h) {
+              p.x = Math.random() * w;
+              p.y = Math.random() * h;
+              p.age = 0;
+            }
+          }
+
+          state.animFrameId = requestAnimationFrame(step);
+        }
+        state.animFrameId = requestAnimationFrame(step);
+      }
+
+      // Fetch real Open-Meteo Forecast + 3x3 regional wind grid
+      async function fetchWeather() {
+        $('errorBanner').classList.add('hidden');
+        $('refreshBtn').classList.add('animate-spin');
+
+        const forecastDays = state.model === 'jma_seamless' ? 11 : 14;
+        const params = new URLSearchParams({
+          latitude: state.lat.toFixed(4),
+          longitude: state.lon.toFixed(4),
+          current: 'temperature_2m,relative_humidity_2m,precipitation,rain,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m',
+          hourly: 'temperature_2m,precipitation_probability,precipitation,rain,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m',
+          daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant',
+          wind_speed_unit: 'kmh',
+          timezone: 'auto',
+          forecast_days: String(forecastDays),
+          models: state.model
+        });
+
+        // 3x3 regional grid around current location for real spatial wind particle field
+        const offsets = [-0.35, 0, 0.35];
+        const gridLats = [];
+        const gridLons = [];
+        for (const dLat of offsets) {
+          for (const dLon of offsets) {
+            gridLats.push((state.lat + dLat).toFixed(3));
+            gridLons.push((state.lon + dLon).toFixed(3));
+          }
+        }
+        const gridParams = new URLSearchParams({
+          latitude: gridLats.join(','),
+          longitude: gridLons.join(','),
+          hourly: 'wind_speed_10m,wind_direction_10m',
+          wind_speed_unit: 'kmh',
+          timezone: 'auto',
+          forecast_days: String(forecastDays),
+          models: state.model
+        });
+
+        try {
+          const [mainRes, gridRes] = await Promise.all([
+            fetch(`https://api.open-meteo.com/v1/forecast?${params.toString()}`),
+            fetch(`https://api.open-meteo.com/v1/forecast?${gridParams.toString()}`).catch(() => null)
+          ]);
+
+          if (!mainRes.ok) throw new Error(`HTTP ${mainRes.status}`);
+          const data = await mainRes.json();
+          if (!data || !data.hourly || !data.daily) throw new Error('Invalid weather payload');
+
+          state.weatherData = data;
+          state.selectedDayIndex = 0;
+
+          // Match current hour index
+          const nowIso = (data.current?.time || '').slice(0, 13);
+          const foundIdx = data.hourly.time.findIndex((t) => t.startsWith(nowIso));
+          state.selectedHourIndex = foundIdx >= 0 ? foundIdx : 0;
+
+          if (gridRes && gridRes.ok) {
+            const gridData = await gridRes.json();
+            if (Array.isArray(gridData)) {
+              state.gridWinds = gridData.map((g) => ({
+                lat: g.latitude,
+                lon: g.longitude,
+                speed: g.hourly?.wind_speed_10m || [],
+                dir: g.hourly?.wind_direction_10m || []
+              }));
+            } else {
+              state.gridWinds = [];
+            }
+          } else {
+            state.gridWinds = [];
+          }
+
+          renderAll();
+        } catch (err) {
+          $('errorText').textContent = `無法取得即時氣象資料（${err.message}），請稍後重試。`;
+          $('errorBanner').classList.remove('hidden');
+          $('selectedHourLabel').textContent = '無法連線';
+        } finally {
+          $('refreshBtn').classList.remove('animate-spin');
+        }
+      }
+
+      // Fetch real RainViewer Radar frames
+      async function fetchRadar() {
+        try {
+          const res = await fetch('https://api.rainviewer.com/public/weather-maps.json');
+          if (!res.ok) return;
+          const data = await res.json();
+          state.radarHost = data.host || 'https://tilecache.rainviewer.com';
+          const past = data.radar?.past || [];
+          const nowcast = data.radar?.nowcast || [];
+          state.radarFrames = [...past, ...nowcast];
+          if (state.radarFrames.length > 0) {
+            state.radarFrameIndex = Math.max(0, past.length - 1);
+            if (state.activeLayer === 'radar') updateRadarTileLayer();
+          }
+        } catch (e) {}
+      }
+
+      function updateRadarTileLayer() {
+        if (!state.map || state.radarFrames.length === 0) return;
+        const frame = state.radarFrames[state.radarFrameIndex];
+        if (!frame) return;
+        const url = `${state.radarHost}${frame.path}/256/{z}/{x}/{y}/2/1_1.png`;
+        if (state.radarTileLayer) {
+          state.radarTileLayer.setUrl(url);
+        } else {
+          state.radarTileLayer = L.tileLayer(url, {
+            opacity: 0.72,
+            zIndex: 400,
+            maxNativeZoom: 7,
+            maxZoom: 16
+          }).addTo(state.map);
+        }
+        const d = new Date(frame.time * 1000);
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        const isForecast = frame.time * 1000 > Date.now();
+        $('radarTimeLabel').textContent = `${hh}:${mm}${isForecast ? ' (預估)' : ''}`;
+      }
+
+      function renderAll() {
+        updateUnitLabels();
+        renderCurrent();
+        renderDailyStrip();
+        renderHourlyStrip();
+        renderCharts();
+        renderSelectedHourSummary();
+      }
+
+      function updateUnitLabels() {
+        const lbl = unitLabel();
+        document.querySelectorAll('.wind-unit-label').forEach((el) => (el.textContent = lbl));
+        document.querySelectorAll('.unit-btn').forEach((btn) => {
+          const active = btn.dataset.unit === state.windUnit;
+          btn.className = active
+            ? 'unit-btn px-2 py-0.5 rounded text-[11px] font-semibold bg-sky-500 text-slate-950'
+            : 'unit-btn px-2 py-0.5 rounded text-[11px] font-semibold text-slate-400';
+        });
+      }
+
+      function renderCurrent() {
+        const d = state.weatherData;
+        if (!d || !d.current) return;
+        const c = d.current;
+        const hIdx = state.selectedHourIndex || 0;
+        const pop = d.hourly?.precipitation_probability?.[hIdx];
+
+        const b = getBeaufort(c.wind_speed_10m);
+        $('curWind').textContent = formatWind(c.wind_speed_10m);
+        $('beaufortBadge').textContent = `${b.level} 級風`;
+        $('curGust').textContent = `陣風 ${formatWind(c.wind_gusts_10m)} ${unitLabel()}`;
+        $('curWindDir').innerHTML = `${windArrowSvg(c.wind_direction_10m, 13)} <span>${getCompassDir(c.wind_direction_10m)}風 (${c.wind_direction_10m ?? '--'}°)</span>`;
+
+        const precipVal = c.precipitation != null ? c.precipitation.toFixed(1) : '--';
+        $('curPrecip').textContent = precipVal;
+        const rainLbl = getRainIntensityLabel(c.precipitation);
+        $('curRainLevel').textContent = rainLbl.text;
+        $('curRainLevel').className = `text-[10px] px-1.5 py-0.5 rounded ${rainLbl.cls}`;
+        $('curPop').textContent = pop != null ? `${pop} %` : '-- %';
+
+        const wm = getWeatherMeta(c.weather_code);
+        $('curWeatherIcon').textContent = wm.icon;
+        $('curTemp').textContent = c.temperature_2m != null ? c.temperature_2m.toFixed(1) : '--';
+        $('curWeatherText').textContent = wm.text;
+        $('curHumidity').textContent = `濕度 ${c.relative_humidity_2m ?? '--'}%`;
+
+        const timeStr = (c.time || '').replace('T', ' ');
+        $('dataTimestamp').textContent = `更新：${timeStr}`;
+      }
+
+      function renderSelectedHourSummary() {
+        const d = state.weatherData;
+        if (!d || !d.hourly) return;
+        const idx = state.selectedHourIndex;
+        const t = d.hourly.time[idx];
+        if (!t) return;
+        const [datePart, timePart] = t.split('T');
+        const mmdd = datePart.slice(5).replace('-', '/');
+        const ws = formatWind(d.hourly.wind_speed_10m?.[idx]);
+        const dir = getCompassDir(d.hourly.wind_direction_10m?.[idx]);
+        const pop = d.hourly.precipitation_probability?.[idx];
+        const rain = d.hourly.precipitation?.[idx];
+
+        $('selectedHourLabel').textContent = `${mmdd} ${timePart}`;
+        $('selectedHourStats').textContent = `${dir}風 ${ws}${unitLabel()} · 降雨 ${pop ?? '--'}% (${rain != null ? rain.toFixed(1) : '--'}mm)`;
+      }
+
+      function renderDailyStrip() {
+        const d = state.weatherData;
+        if (!d || !d.daily) return;
+        const daily = d.daily;
+        const container = $('dailyStrip');
+        const weekdays = ['日', '一', '二', '三', '四', '五', '六'];
+        $('forecastDaysBadge').textContent = `共 ${daily.time.length} 天實測模式預報`;
+
+        let html = '';
+        for (let i = 0; i < daily.time.length; i++) {
+          const dateStr = daily.time[i];
+          const dt = new Date(dateStr + 'T00:00:00');
+          const wd = i === 0 ? '今天' : i === 1 ? '明天' : `週${weekdays[dt.getDay()]}`;
+          const mmdd = dateStr.slice(5).replace('-', '/');
+          const wm = getWeatherMeta(daily.weather_code?.[i]);
+          const maxWind = formatWind(daily.wind_speed_10m_max?.[i]);
+          const popMax = daily.precipitation_probability_max?.[i];
+          const rainSum = daily.precipitation_sum?.[i];
+          const tMax = daily.temperature_2m_max?.[i];
+          const tMin = daily.temperature_2m_min?.[i];
+          const isSelected = i === state.selectedDayIndex;
+
+          html += `
+            <button type="button" data-day="${i}" class="day-card shrink-0 w-24 rounded-xl p-2.5 text-left border transition ${
+              isSelected
+                ? 'bg-sky-500/15 border-sky-400 shadow-sm'
+                : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+            }">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="font-semibold ${isSelected ? 'text-sky-300' : 'text-slate-200'}">${wd}</span>
+                <span class="text-slate-400">${mmdd}</span>
+              </div>
+              <div class="my-1.5 flex items-center justify-between">
+                <span class="text-lg leading-none">${wm.icon}</span>
+                <span class="text-xs font-medium text-slate-200">${tMin != null ? Math.round(tMin) : '--'}~${tMax != null ? Math.round(tMax) : '--'}°</span>
+              </div>
+              <div class="text-[11px] text-sky-300 flex items-center gap-1">
+                ${windArrowSvg(daily.wind_direction_10m_dominant?.[i], 11)}
+                <span>${maxWind} ${unitLabel()}</span>
+              </div>
+              <div class="text-[11px] text-cyan-300 mt-0.5 flex items-center justify-between">
+                <span>💧${popMax != null ? popMax + '%' : '--'}</span>
+                <span class="text-slate-400">${rainSum != null ? rainSum.toFixed(1) + 'mm' : '--'}</span>
+              </div>
+            </button>
+          `;
+        }
+        container.innerHTML = html;
+
+        container.querySelectorAll('.day-card').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const dayIdx = Number(btn.dataset.day);
+            state.selectedDayIndex = dayIdx;
+            // Jump selectedHourIndex to noon of selected day (or current hour if day 0)
+            if (dayIdx === 0) {
+              const nowIso = (state.weatherData.current?.time || '').slice(0, 13);
+              const found = state.weatherData.hourly.time.findIndex((t) => t.startsWith(nowIso));
+              state.selectedHourIndex = found >= 0 ? found : 0;
+            } else {
+              state.selectedHourIndex = Math.min(dayIdx * 24 + 12, state.weatherData.hourly.time.length - 1);
+            }
+            state.chartMode = 'day';
+            updateChartModeButtons();
+            renderDailyStrip();
+            renderHourlyStrip();
+            renderCharts();
+            renderSelectedHourSummary();
+          });
+        });
+      }
+
+      function renderHourlyStrip() {
+        const d = state.weatherData;
+        if (!d || !d.hourly) return;
+        const start = state.selectedDayIndex * 24;
+        const end = Math.min(start + 24, d.hourly.time.length);
+        const dayLabel = d.daily.time[state.selectedDayIndex]?.slice(5).replace('-', '/') || '';
+        $('hourlyTableTitle').textContent = `${dayLabel} 逐時風速・風向・降雨明細`;
+
+        let html = '';
+        for (let i = start; i < end; i++) {
+          const hh = d.hourly.time[i].slice(11, 16);
+          const wm = getWeatherMeta(d.hourly.weather_code?.[i]);
+          const ws = formatWind(d.hourly.wind_speed_10m?.[i]);
+          const wg = formatWind(d.hourly.wind_gusts_10m?.[i]);
+          const dir = d.hourly.wind_direction_10m?.[i];
+          const pop = d.hourly.precipitation_probability?.[i];
+          const rain = d.hourly.precipitation?.[i];
+          const temp = d.hourly.temperature_2m?.[i];
+          const isActive = i === state.selectedHourIndex;
+          const b = getBeaufort(d.hourly.wind_speed_10m?.[i]);
+
+          html += `
+            <button type="button" data-hour="${i}" class="hour-card shrink-0 w-16 rounded-lg p-2 flex flex-col items-center gap-1 border transition ${
+              isActive ? 'bg-emerald-500/15 border-emerald-400' : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+            }">
+              <span class="text-[11px] font-medium ${isActive ? 'text-emerald-300' : 'text-slate-400'}">${hh}</span>
+              <span class="text-sm leading-none">${wm.icon}</span>
+              <span class="text-xs font-semibold text-slate-200">${temp != null ? Math.round(temp) + '°' : '--'}</span>
+              <div class="flex items-center gap-0.5 text-[11px] font-semibold" style="color:${b.color}">
+                ${windArrowSvg(dir, 10)}
+                <span>${ws}</span>
+              </div>
+              <span class="text-[10px] text-slate-500">陣${wg}</span>
+              <span class="text-[10px] text-cyan-300 font-medium">${pop != null ? pop + '%' : '--'}</span>
+              <span class="text-[10px] ${rain > 0 ? 'text-sky-300 font-semibold' : 'text-slate-500'}">${rain != null ? rain.toFixed(1) : '--'}mm</span>
+            </button>
+          `;
+        }
+        const container = $('hourlyStrip');
+        container.innerHTML = html;
+
+        container.querySelectorAll('.hour-card').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.selectedHourIndex = Number(btn.dataset.hour);
+            renderHourlyStrip();
+            renderSelectedHourSummary();
+          });
+        });
+      }
+
+      function renderCharts() {
+        const d = state.weatherData;
+        if (!d || !d.hourly) return;
+
+        let labels = [];
+        let windSeries = [];
+        let gustSeries = [];
+        let rainSeries = [];
+        let popSeries = [];
+
+        if (state.chartMode === 'day') {
+          const start = state.selectedDayIndex * 24;
+          const end = Math.min(start + 24, d.hourly.time.length);
+          const dayLabel = d.daily.time[state.selectedDayIndex]?.slice(5).replace('-', '/') || '';
+          $('chartTitle').textContent = `${dayLabel} 逐時風速與降雨趨勢`;
+
+          for (let i = start; i < end; i++) {
+            labels.push(d.hourly.time[i].slice(11, 16));
+            const ws = convertWind(d.hourly.wind_speed_10m?.[i]);
+            const wg = convertWind(d.hourly.wind_gusts_10m?.[i]);
+            windSeries.push(ws != null ? Number(ws.toFixed(1)) : null);
+            gustSeries.push(wg != null ? Number(wg.toFixed(1)) : null);
+            rainSeries.push(d.hourly.precipitation?.[i] ?? 0);
+            popSeries.push(d.hourly.precipitation_probability?.[i] ?? null);
+          }
+        } else {
+          $('chartTitle').textContent = `未來 ${d.daily.time.length} 天每日極值總覽`;
+          for (let i = 0; i < d.daily.time.length; i++) {
+            labels.push(d.daily.time[i].slice(5).replace('-', '/'));
+            const ws = convertWind(d.daily.wind_speed_10m_max?.[i]);
+            const wg = convertWind(d.daily.wind_gusts_10m_max?.[i]);
+            windSeries.push(ws != null ? Number(ws.toFixed(1)) : null);
+            gustSeries.push(wg != null ? Number(wg.toFixed(1)) : null);
+            rainSeries.push(d.daily.precipitation_sum?.[i] ?? 0);
+            popSeries.push(d.daily.precipitation_probability_max?.[i] ?? null);
+          }
+        }
+
+        const commonOptions = {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              backgroundColor: 'rgba(15, 23, 42, 0.95)',
+              borderColor: '#334155',
+              borderWidth: 1,
+              titleColor: '#f8fafc',
+              bodyColor: '#cbd5e1'
+            }
+          },
+          scales: {
+            x: {
+              ticks: { color: '#94a3b8', font: { size: 10 }, maxRotation: 0, autoSkip: true, maxTicksLimit: 8 },
+              grid: { color: 'rgba(51, 65, 85, 0.35)' }
+            }
+          }
+        };
+
+        if (state.windChart) state.windChart.destroy();
+        state.windChart = new Chart($('windChart').getContext('2d'), {
+          type: 'line',
+          data: {
+            labels,
+            datasets: [
+              {
+                label: `風速 (${unitLabel()})`,
+                data: windSeries,
+                borderColor: '#38bdf8',
+                backgroundColor: 'rgba(56, 189, 248, 0.15)',
+                fill: true,
+                tension: 0.35,
+                borderWidth: 2,
+                pointRadius: 2
+              },
+              {
+                label: `陣風 (${unitLabel()})`,
+                data: gustSeries,
+                borderColor: '#f59e0b',
+                borderDash: [4, 4],
+                fill: false,
+                tension: 0.35,
+                borderWidth: 1.5,
+                pointRadius: 0
+              }
+            ]
+          },
+          options: {
+            ...commonOptions,
+            scales: {
+              ...commonOptions.scales,
+              y: {
+                beginAtZero: true,
+                ticks: { color: '#94a3b8', font: { size: 10 } },
+                grid: { color: 'rgba(51, 65, 85, 0.35)' }
+              }
+            }
+          }
+        });
+
+        if (state.rainChart) state.rainChart.destroy();
+        state.rainChart = new Chart($('rainChart').getContext('2d'), {
+          data: {
+            labels,
+            datasets: [
+              {
+                type: 'bar',
+                label: state.chartMode === 'day' ? '降雨強度 (mm/h)' : '單日總雨量 (mm)',
+                data: rainSeries,
+                backgroundColor: 'rgba(56, 189, 248, 0.55)',
+                borderColor: '#0284c7',
+                borderWidth: 1,
+                borderRadius: 3,
+                yAxisID: 'yRain'
+              },
+              {
+                type: 'line',
+                label: '降雨機率 (%)',
+                data: popSeries,
+                borderColor: '#22d3ee',
+                backgroundColor: 'rgba(34, 211, 238, 0.1)',
+                tension: 0.3,
+                borderWidth: 2,
+                pointRadius: 2,
+                yAxisID: 'yPop'
+              }
+            ]
+          },
+          options: {
+            ...commonOptions,
+            scales: {
+              ...commonOptions.scales,
+              yRain: {
+                type: 'linear',
+                position: 'left',
+                beginAtZero: true,
+                suggestedMax: 5,
+                ticks: { color: '#7dd3fc', font: { size: 10 } },
+                grid: { color: 'rgba(51, 65, 85, 0.35)' }
+              },
+              yPop: {
+                type: 'linear',
+                position: 'right',
+                min: 0,
+                max: 100,
+                ticks: { color: '#22d3ee', font: { size: 10 }, callback: (v) => v + '%' },
+                grid: { drawOnChartArea: false }
+              }
+            }
+          }
+        });
+      }
+
+      function updateChartModeButtons() {
+        const isDay = state.chartMode === 'day';
+        $('modeDayBtn').className = isDay
+          ? 'px-2.5 py-1 rounded text-[11px] font-semibold bg-sky-500 text-slate-950'
+          : 'px-2.5 py-1 rounded text-[11px] font-semibold text-slate-400';
+        $('mode14dBtn').className = !isDay
+          ? 'px-2.5 py-1 rounded text-[11px] font-semibold bg-sky-500 text-slate-950'
+          : 'px-2.5 py-1 rounded text-[11px] font-semibold text-slate-400';
+      }
+
+      function setLocation(lat, lon, name) {
+        state.lat = lat;
+        state.lon = lon;
+        state.locationName = name;
+        $('headerLocation').textContent = `${name} (${lat.toFixed(2)}°N, ${lon.toFixed(2)}°E)`;
+        if (state.marker) state.marker.setLatLng([lat, lon]);
+        if (state.map) state.map.panTo([lat, lon]);
+        fetchWeather();
+      }
+
+      // Geocoding search
+      async function searchLocation(query) {
+        const box = $('searchResults');
+        if (!query || query.trim().length < 2) {
+          box.classList.add('hidden');
+          return;
+        }
+        try {
+          const res = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query.trim())}&count=6&language=zh&format=json`);
+          if (!res.ok) return;
+          const data = await res.json();
+          const results = data.results || [];
+          if (results.length === 0) {
+            box.innerHTML = '<div class="px-3 py-2 text-xs text-slate-400">找不到相符地點</div>';
+            box.classList.remove('hidden');
+            return;
+          }
+          box.innerHTML = results.map((r) => {
+            const admin = [r.admin1, r.country].filter(Boolean).join(', ');
+            const fullName = admin ? `${r.name}, ${admin}` : r.name;
+            return `<button type="button" data-lat="${r.latitude}" data-lon="${r.longitude}" data-name="${fullName.replace(/"/g, '&quot;')}" class="geo-item w-full text-left px-3 py-2 hover:bg-slate-800 text-xs flex items-center justify-between">
+              <span class="text-slate-100 font-medium">${r.name}</span>
+              <span class="text-slate-400 text-[11px]">${admin}</span>
+            </button>`;
+          }).join('');
+          box.classList.remove('hidden');
+
+          box.querySelectorAll('.geo-item').forEach((item) => {
+            item.addEventListener('click', () => {
+              box.classList.add('hidden');
+              $('searchInput').value = '';
+              setLocation(Number(item.dataset.lat), Number(item.dataset.lon), item.dataset.name);
+            });
+          });
+        } catch (e) {}
+      }
+
+      // Bind UI events
+      function bindEvents() {
+        $('searchInput').addEventListener('input', (e) => {
+          clearTimeout(state.searchTimer);
+          state.searchTimer = setTimeout(() => searchLocation(e.target.value), 320);
+        });
+
+        document.addEventListener('click', (e) => {
+          if (!$('searchResults').contains(e.target) && e.target !== $('searchInput')) {
+            $('searchResults').classList.add('hidden');
+          }
+        });
+
+        $('gpsBtn').addEventListener('click', () => {
+          if (!navigator.geolocation) {
+            showToast('此瀏覽器不支援 GPS 定位');
+            return;
+          }
+          showToast('正在取得您的 GPS 位置...');
+          navigator.geolocation.getCurrentPosition(
+            (pos) => {
+              const lat = Number(pos.coords.latitude.toFixed(4));
+              const lon = Number(pos.coords.longitude.toFixed(4));
+              setLocation(lat, lon, '目前 GPS 位置');
+              showToast('已更新為目前位置');
+            },
+            () => showToast('無法取得定位權限，請改用搜尋或點擊地圖')
+          );
+        });
+
+        $('refreshBtn').addEventListener('click', () => {
+          fetchWeather();
+          fetchRadar();
+        });
+        $('retryBtn').addEventListener('click', fetchWeather);
+
+        $('modelSelect').value = state.model;
+        $('modelSelect').addEventListener('change', (e) => {
+          state.model = e.target.value;
+          try { localStorage.setItem('windy_lite_model', state.model); } catch (err) {}
+          fetchWeather();
+        });
+
+        document.querySelectorAll('.preset-chip').forEach((chip) => {
+          chip.addEventListener('click', () => {
+            document.querySelectorAll('.preset-chip').forEach((c) => {
+              c.className = 'preset-chip shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-800 text-slate-300 border border-slate-700';
+            });
+            chip.className = 'preset-chip shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium bg-sky-500/20 text-sky-300 border border-sky-500/40';
+            setLocation(Number(chip.dataset.lat), Number(chip.dataset.lon), chip.dataset.name);
+          });
+        });
+
+        document.querySelectorAll('.unit-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.windUnit = btn.dataset.unit;
+            try { localStorage.setItem('windy_lite_unit', state.windUnit); } catch (err) {}
+            if (state.weatherData) renderAll();
+          });
+        });
+
+        $('layerWindBtn').addEventListener('click', () => {
+          state.activeLayer = 'wind';
+          $('layerWindBtn').className = 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-sky-500 text-slate-950 flex items-center gap-1';
+          $('layerRadarBtn').className = 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 flex items-center gap-1';
+          $('radarControls').classList.add('hidden');
+          $('radarControls').classList.remove('flex');
+          $('windLegend').classList.remove('hidden');
+          if (state.radarTileLayer && state.map) {
+            state.map.removeLayer(state.radarTileLayer);
+            state.radarTileLayer = null;
+          }
+          if (state.radarTimer) {
+            clearInterval(state.radarTimer);
+            state.radarTimer = null;
+            state.radarPlaying = false;
+          }
+        });
+
+        $('layerRadarBtn').addEventListener('click', () => {
+          state.activeLayer = 'radar';
+          $('layerRadarBtn').className = 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-cyan-500 text-slate-950 flex items-center gap-1';
+          $('layerWindBtn').className = 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 flex items-center gap-1';
+          $('radarControls').classList.remove('hidden');
+          $('radarControls').classList.add('flex');
+          $('windLegend').classList.add('hidden');
+          if (state.radarFrames.length === 0) fetchRadar();
+          else updateRadarTileLayer();
+        });
+
+        $('radarPlayBtn').addEventListener('click', () => {
+          if (state.radarFrames.length === 0) return;
+          state.radarPlaying = !state.radarPlaying;
+          if (state.radarPlaying) {
+            $('radarPlayBtn').innerHTML = '<i data-lucide="pause" class="w-3 h-3"></i><span>暫停</span>';
+            if (window.lucide) lucide.createIcons();
+            state.radarTimer = setInterval(() => {
+              state.radarFrameIndex = (state.radarFrameIndex + 1) % state.radarFrames.length;
+              updateRadarTileLayer();
+            }, 700);
+          } else {
+            $('radarPlayBtn').innerHTML = '<i data-lucide="play" class="w-3 h-3"></i><span>播放</span>';
+            if (window.lucide) lucide.createIcons();
+            clearInterval(state.radarTimer);
+            state.radarTimer = null;
+          }
+        });
+
+        $('modeDayBtn').addEventListener('click', () => {
+          state.chartMode = 'day';
+          updateChartModeButtons();
+          renderCharts();
+        });
+
+        $('mode14dBtn').addEventListener('click', () => {
+          state.chartMode = '14d';
+          updateChartModeButtons();
+          renderCharts();
+        });
+      }
+
+      window.addEventListener('DOMContentLoaded', () => {
+        if (window.lucide) lucide.createIcons();
+        bindEvents();
+        initMap();
+        fetchWeather();
+        fetchRadar();
+      });
+    })();
+  </script>
+</body>
+</html>
